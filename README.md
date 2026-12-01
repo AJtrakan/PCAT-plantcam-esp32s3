@@ -1,6 +1,6 @@
 # PCAT PlantCam สำหรับ ESP32-S3
 
-ระบบวัดพื้นที่พุ่มพืชจากภาพมุมบนด้วย ESP32-S3 N16R8 และกล้อง OV5640 เปิดเว็บบนบอร์ดเพื่อจัดภาพก่อนถ่าย กดหนึ่งครั้งเพื่อบันทึกภาพ JPEG สามรูปลง microSD โมเดล FOMO ประมวลผลบนบอร์ดเพื่อหาตำแหน่งต้น จากนั้นโปรแกรมวัดสัดส่วนพื้นที่สีเขียวรอบตำแหน่งที่พบและเปรียบเทียบกับค่าก่อนหน้า
+ระบบวัดพื้นที่พุ่มพืชจากภาพมุมบนด้วย ESP32-S3 N16R8 และกล้อง OV5640 เปิดเว็บบนบอร์ดเพื่อจัดภาพก่อนถ่าย กดหนึ่งครั้งเพื่อบันทึกภาพ JPEG ลง microSD โมเดล FOMO ประมวลผลบนบอร์ดเพื่อหาตำแหน่งต้น จากนั้นโปรแกรมวัดสัดส่วนพื้นที่สีเขียวรอบตำแหน่งที่พบและเปรียบเทียบกับค่าก่อนหน้า
 
 ## ผลทดสอบโมเดล v2
 
@@ -21,6 +21,13 @@
 2. ติดตั้ง [Arduino Library ของโมเดล int8 v2](model/plant_fomo_int8_arduino_v2.zip) ผ่าน **Sketch → Include Library → Add .ZIP Library**
 3. เปิด [LeafPhotoRecorder.ino](LeafPhotoRecorder/LeafPhotoRecorder.ino) แล้วอัปโหลด สำหรับช่อง USB-UART ตั้ง **USB CDC On Boot: Disabled** จากนั้นเปิด Serial Monitor ที่ 115200 baud
 4. ใส่ microSD แบบ FAT32 ต่อ Wi‑Fi ชื่อ `PlantCam-<MAC>` แล้วเปิด [หน้าเว็บบนบอร์ด](http://192.168.4.1) เพื่อดูภาพตัวอย่างและสั่งถ่าย
+
+## เวอร์ชันปัจจุบัน: FW 2.7.6
+
+- ถ่าย 1 รูปต่อรอบ วัดพุ่มด้วย AI บนบอร์ด ส่งผลและรูปไปแดชบอร์ด PCAT Smart Farm Kit ผ่าน MQTT แล้ว deep sleep
+- ทำงานตามคำสั่งจากแดชบอร์ด: `ai` (วัดพุ่ม), `photo` (ถ่ายรูปอย่างเดียว ใช้กับการ์ด AI วิเคราะห์ภาพพืช), `reset`, `sleep <นาที>`, `link on/off`
+- ไม่มี WiFi: ส่งผลวัด + รูป และรับคำสั่งผ่านกล่อง Smart-PCAT CamBox ทาง LoRa (สาย UART: กล้อง TX IO21 → กล่อง IO45, กล้อง RX IO20 ← กล่อง IO48, GND) ดู [PCAT-Smart-Farm-Kit](https://github.com/AJtrakan/PCAT-Smart-Farm-Kit)
+- อัปเดตเฟิร์มแวร์ผ่าน OTA ได้ในหน้าตั้งค่าบนบอร์ด (`http://192.168.4.1` → อัปเดตเฟิร์มแวร์)
 
 [คู่มือการใช้งานภาษาไทย](LeafPhotoRecorder/README_TH.md)
 Plant canopy measurement on the ESP32-S3 N16R8 using OV5640 and FOMO int8.
