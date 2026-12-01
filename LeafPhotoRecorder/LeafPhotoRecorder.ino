@@ -61,7 +61,7 @@ float batchConfidenceSum = 0;
 String recorderStatus = "Starting";
 
 // ---------- Deep sleep + dashboard ----------
-constexpr char FW_VERSION[] = "2.7.2";
+constexpr char FW_VERSION[] = "2.7.3";
 constexpr uint32_t SETUP_IDLE_MS = 10UL * 60 * 1000; // setup web idle -> sleep
 constexpr uint32_t WIFI_TIMEOUT_MS = 20000;
 constexpr uint32_t MQTT_TIMEOUT_MS = 10000;
@@ -515,7 +515,7 @@ String resultJson(bool ok) {
 // IO20 is USB D+: the chip's own USB port cannot be used while the link runs.
 constexpr int LINK_TX_PIN = 21;
 constexpr int LINK_RX_PIN = 20;
-constexpr uint32_t LINK_BAUD = 9600;
+constexpr uint32_t LINK_BAUD = 115200;
 HardwareSerial linkSerial(1);
 bool linkStarted = false;
 bool viaLink = false; // this round has no Wi-Fi: result goes over the box
@@ -560,6 +560,59 @@ bool linkHello() {
   }
   Serial.println("Link: no Smart-PCAT box");
   return false;
+}
+
+// Latest photo to the box: "IMG <bytes>" -> "IMGOK", then 512-byte blocks
+// "B <idx> <n> <xor>" + raw bytes -> "BK <idx>". The box sends it on over LoRa.
+bool linkSendImage() {
+  if (!cardMounted || !latestPhotoPath[0])
+    return false;
+  File f = SD_MMC.open(latestPhotoPath, FILE_READ);
+  if (!f)
+    return false;
+  size_t size = f.size();
+  if (size == 0 || size > 40000) {
+    Serial.printf("Link: photo size %u not sent\n", (unsigned)size);
+    f.close();
+    return false;
+  }
+  while (linkSerial.available())
+    linkSerial.read();
+  linkSerial.printf("IMG %u\n", (unsigned)size);
+  if (!linkReadLine(1000).startsWith("IMGOK")) {
+    Serial.println("Link: box refused the photo");
+    f.close();
+    return false;
+  }
+  uint8_t buf[512];
+  unsigned idx = 0;
+  size_t sentBytes = 0;
+  while (sentBytes < size) {
+    size_t n = f.read(buf, sizeof(buf));
+    if (n == 0)
+      break;
+    uint8_t x = 0;
+    for (size_t i = 0; i < n; ++i)
+      x ^= buf[i];
+    bool ok = false;
+    for (int t = 0; t < 4 && !ok; ++t) {
+      while (linkSerial.available())
+        linkSerial.read();
+      linkSerial.printf("B %u %u %u\n", idx, (unsigned)n, x);
+      linkSerial.write(buf, n);
+      ok = linkReadLine(1000) == "BK " + String(idx);
+    }
+    if (!ok) {
+      Serial.printf("Link: photo block %u failed\n", idx);
+      f.close();
+      return false;
+    }
+    sentBytes += n;
+    ++idx;
+  }
+  f.close();
+  Serial.printf("Link: photo handed to box (%u bytes)\n", (unsigned)size);
+  return sentBytes == size;
 }
 
 // USB serial while awake: "LINK ON" / "LINK OFF" switches forced box mode.
@@ -928,8 +981,8 @@ void runAutoCycle() {
   }
   Serial.println(recorderStatus);
   bool sent = !viaLink && publishResult(ok);
-  if (!sent && (viaLink || linkHello()))
-    linkSendResult(ok);
+  if (!sent && (viaLink || linkHello()) && linkSendResult(ok))
+    linkSendImage();
   restartAfterRound();
 }
 
