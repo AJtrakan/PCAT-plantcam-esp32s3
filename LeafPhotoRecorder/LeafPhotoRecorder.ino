@@ -61,7 +61,7 @@ float batchConfidenceSum = 0;
 String recorderStatus = "Starting";
 
 // ---------- Deep sleep + dashboard ----------
-constexpr char FW_VERSION[] = "2.7.0";
+constexpr char FW_VERSION[] = "2.7.1";
 constexpr uint32_t SETUP_IDLE_MS = 10UL * 60 * 1000; // setup web idle -> sleep
 constexpr uint32_t WIFI_TIMEOUT_MS = 20000;
 constexpr uint32_t MQTT_TIMEOUT_MS = 10000;
@@ -507,9 +507,10 @@ String resultJson(bool ok) {
 
 // ---------- Smart-PCAT box link (UART -> LoRa -> Master -> MQTT) ----------
 // Used only when Wi-Fi fails: the box answers "CAMOK" to "CAMHELLO".
-// Wiring: camera TX (IO14) -> box RX (IO45), camera RX (IO21) <- box TX (IO48), GND - GND
-constexpr int LINK_TX_PIN = 14;
-constexpr int LINK_RX_PIN = 21;
+// Wiring: camera TX (IO21) -> box RX (IO45), camera RX (IO20) <- box TX (IO48), GND - GND
+// IO20 is USB D+: the chip's own USB port cannot be used while the link runs.
+constexpr int LINK_TX_PIN = 21;
+constexpr int LINK_RX_PIN = 20;
 constexpr uint32_t LINK_BAUD = 9600;
 HardwareSerial linkSerial(1);
 bool linkStarted = false;
