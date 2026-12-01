@@ -61,7 +61,7 @@ float batchConfidenceSum = 0;
 String recorderStatus = "Starting";
 
 // ---------- Deep sleep + dashboard ----------
-constexpr char FW_VERSION[] = "2.7.1";
+constexpr char FW_VERSION[] = "2.7.2";
 constexpr uint32_t SETUP_IDLE_MS = 10UL * 60 * 1000; // setup web idle -> sleep
 constexpr uint32_t WIFI_TIMEOUT_MS = 20000;
 constexpr uint32_t MQTT_TIMEOUT_MS = 10000;
@@ -75,6 +75,7 @@ RTC_DATA_ATTR unsigned rtcPhotoNumber = 0;
 RTC_DATA_ATTR unsigned rtcBatchNumber = 0;
 RTC_DATA_ATTR float rtcCanopyPercent = NAN;
 RTC_DATA_ATTR uint32_t rtcCycles = 0;
+RTC_DATA_ATTR bool rtcLinkSwap = false;   // box answered with TX/RX swapped
 RTC_DATA_ATTR bool rtcRestartBoot = false; // next wake is the reboot after detection
 bool resultEchoed = false; // our own result came back from the broker
 
@@ -82,6 +83,7 @@ struct Config {
   String ssid, pass, devId, mqttHost, mqttUser, mqttPass, mqttTopic;
   uint16_t mqttPort = 1883;
   uint16_t sleepMinutes = 60;
+  bool forceLink = false; // test/field mode: always send the result over the box
 } cfg;
 
 Preferences prefs;
@@ -443,6 +445,7 @@ void loadConfig() {
   cfg.mqttPass = prefs.getString("mPass", "");
   cfg.mqttTopic = prefs.getString("mTopic", "PCAT_Kit");
   cfg.sleepMinutes = prefs.getUShort("sleepMin", 60);
+  cfg.forceLink = prefs.getBool("link", false);
   prefs.end();
   if (cfg.devId.isEmpty())
     cfg.devId = "CAM" + macId();
@@ -465,6 +468,7 @@ void saveConfig() {
   prefs.putString("mPass", cfg.mqttPass);
   prefs.putString("mTopic", cfg.mqttTopic);
   prefs.putUShort("sleepMin", cfg.sleepMinutes);
+  prefs.putBool("link", cfg.forceLink);
   prefs.end();
 }
 
@@ -532,23 +536,51 @@ String linkReadLine(uint32_t timeoutMs) {
   return "";
 }
 
+// Tries TX21/RX20 and the swapped TX20/RX21, so the two wires may be crossed
+// either way. The order that worked is remembered across deep sleep.
 bool linkHello() {
-  if (!linkStarted) {
-    linkSerial.begin(LINK_BAUD, SERIAL_8N1, LINK_RX_PIN, LINK_TX_PIN);
+  for (int k = 0; k < 2; ++k) {
+    bool swap = rtcLinkSwap != (k == 1);
+    int tx = swap ? LINK_RX_PIN : LINK_TX_PIN, rx = swap ? LINK_TX_PIN : LINK_RX_PIN;
+    if (linkStarted)
+      linkSerial.end();
+    linkSerial.begin(LINK_BAUD, SERIAL_8N1, rx, tx);
     linkStarted = true;
     delay(20);
-  }
-  for (int i = 0; i < 4; ++i) {
-    while (linkSerial.available())
-      linkSerial.read();
-    linkSerial.print("CAMHELLO " + cfg.devId + "\n");
-    if (linkReadLine(500).startsWith("CAMOK")) {
-      Serial.println("Link: Smart-PCAT box answered");
-      return true;
+    for (int i = 0; i < 3; ++i) {
+      while (linkSerial.available())
+        linkSerial.read();
+      linkSerial.print("CAMHELLO " + cfg.devId + "\n");
+      if (linkReadLine(500).startsWith("CAMOK")) {
+        rtcLinkSwap = swap;
+        Serial.printf("Link: Smart-PCAT box answered (TX IO%d, RX IO%d)\n", tx, rx);
+        return true;
+      }
     }
   }
   Serial.println("Link: no Smart-PCAT box");
   return false;
+}
+
+// USB serial while awake: "LINK ON" / "LINK OFF" switches forced box mode.
+void linkUsbCommand() {
+  static String line;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c != '\n' && c != '\r') {
+      if (line.length() < 32)
+        line += c;
+      continue;
+    }
+    line.trim();
+    line.toUpperCase();
+    if (line == "LINK ON" || line == "LINK OFF") {
+      cfg.forceLink = line == "LINK ON";
+      saveConfig();
+      Serial.printf("Link: forced box mode %s\n", cfg.forceLink ? "ON" : "OFF");
+    }
+    line = "";
+  }
 }
 
 String linkNum(float v, int digits) {
@@ -793,6 +825,13 @@ bool checkDashboardCommand() {
     run = true;
   setupRequested = pendingCommand == "setup";
   // "sleep <minutes>": change the wake interval remotely (1-1440, saved in NVS)
+  // "link on|off": always send results over the Smart-PCAT box (saved in NVS)
+  bool linkCmd = pendingCommand == "link on" || pendingCommand == "link off";
+  if (linkCmd) {
+    cfg.forceLink = pendingCommand == "link on";
+    saveConfig();
+    Serial.printf("Command: forced box mode %s\n", cfg.forceLink ? "ON" : "OFF");
+  }
   bool sleepCmd = pendingCommand.startsWith("sleep ");
   if (sleepCmd) {
     long minutes = pendingCommand.substring(6).toInt();
@@ -810,7 +849,7 @@ bool checkDashboardCommand() {
   mqtt.publish((base + "/plantcam/ping").c_str(), ping.c_str());
   mqtt.publish(statusTopic.c_str(),
                run ? "measuring" : "sleeping", true);
-  if (run || setupRequested || sleepCmd) // consume the one-shot command (clear the retained message)
+  if (run || setupRequested || sleepCmd || linkCmd) // consume the one-shot command (clear the retained message)
     mqtt.publish(cmdTopic.c_str(), (const uint8_t *)"", 0, true);
   // Give the TCP stack time to flush before the radio goes off.
   for (int i = 0; i < 10; ++i) {
@@ -832,9 +871,16 @@ bool checkDashboardCommand() {
 void runAutoCycle() {
   ++rtcCycles;
   bool run = checkDashboardCommand();
+  linkUsbCommand();
+  // Forced box mode: measure every wake and send over the box even with Wi-Fi.
+  if (autoMode && cfg.forceLink && !setupRequested && linkHello()) {
+    viaLink = true;
+    wifiFailed = false;
+    run = true;
+  }
   // Timer wake, no Wi-Fi, but a Smart-PCAT box is wired: measure on the
   // timer (no dashboard command) and send the result over the box's LoRa.
-  if (autoMode && wifiFailed && !setupRequested && linkHello()) {
+  if (autoMode && wifiFailed && !setupRequested && !viaLink && linkHello()) {
     viaLink = true;
     wifiFailed = false;
     run = true;
