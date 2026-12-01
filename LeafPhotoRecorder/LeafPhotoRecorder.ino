@@ -2,6 +2,7 @@
 #include <Preferences.h>
 #include <PubSubClient.h>
 #include <SD_MMC.h>
+#include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_camera.h>
@@ -60,7 +61,7 @@ float batchConfidenceSum = 0;
 String recorderStatus = "Starting";
 
 // ---------- Deep sleep + dashboard ----------
-constexpr char FW_VERSION[] = "2.6.6";
+constexpr char FW_VERSION[] = "2.7.0";
 constexpr uint32_t SETUP_IDLE_MS = 10UL * 60 * 1000; // setup web idle -> sleep
 constexpr uint32_t WIFI_TIMEOUT_MS = 20000;
 constexpr uint32_t MQTT_TIMEOUT_MS = 10000;
@@ -114,12 +115,13 @@ const char WEB_PAGE[] PROGMEM = R"HTML(
 <button type="submit">บันทึกการตั้งค่า</button></form>
 <form method="post" action="/api/sleep"><button type="submit" style="background:#8a4b00">เริ่มทำงานอัตโนมัติ (วัด → ส่ง → หลับ)</button></form>
 <p class="muted">ผลส่งไปที่ topic <b id="c_topic">-</b> • ถ้าไม่มีการใช้งานหน้าเว็บ 10 นาที บอร์ดจะเริ่มโหมดอัตโนมัติเอง • กด RST เพื่อกลับมาหน้านี้</p></div>
+<div class="card"><h2>อัปเดตเฟิร์มแวร์ (OTA)</h2><p class="muted">เวอร์ชันปัจจุบัน <b id="fwv">-</b></p><form method="post" action="/update" enctype="multipart/form-data"><input type="file" name="fw" accept=".bin" required> <button type="submit" style="background:#d60">อัปโหลดเฟิร์มแวร์</button></form></div>
 <div class="card"><h2>ภาพตัวอย่างสด</h2><div class="preview-wrap"><img id="preview" src="/preview.jpg" alt="กำลังเปิดกล้อง"><div class="roi" id="roi" style="display:none"></div></div><p class="muted">หลังถ่าย วงกลมจะแสดงบริเวณที่ AI พบต้นและใช้วัดพุ่ม ภาพตัวอย่างไม่ถูกบันทึกลง SD</p></div>
 <div class="card"><h2>ภาพล่าสุด</h2><img id="latest" alt="ยังไม่มีภาพ"></div>
 <div class="card"><h2>12 ภาพล่าสุด</h2><div class="gallery" id="gallery"></div></div>
 <script>
 const stateText=document.getElementById('state'),countText=document.getElementById('count'),errorText=document.getElementById('errors'),freeText=document.getElementById('free'),messageText=document.getElementById('message'),canopyText=document.getElementById('canopy'),previousText=document.getElementById('previous'),baselineText=document.getElementById('baseline'),aiText=document.getElementById('ai'),roi=document.getElementById('roi'),previewImage=document.getElementById('preview'),latestImage=document.getElementById('latest'),downloadLink=document.getElementById('download'),galleryBox=document.getElementById('gallery');let lastCount=-1,isCapturing=false;
-async function refresh(){try{const s=await fetch('/api/status',{cache:'no-store'}).then(r=>r.json());isCapturing=s.recording;stateText.textContent=s.recording?'กำลังถ่ายชุด ('+s.remaining+' รูป)':'พร้อมถ่าย';countText.textContent=s.photos;errorText.textContent=s.errors;freeText.textContent=s.sd_free_mb===null?'-':s.sd_free_mb+' MB';messageText.textContent=s.message;canopyText.textContent=s.canopy_percent===null?'-':s.canopy_percent.toFixed(2)+'%';previousText.textContent=s.change_previous_percent===null?'-':(s.change_previous_percent>=0?'+':'')+s.change_previous_percent.toFixed(2)+'%';baselineText.textContent=s.growth_baseline_percent===null?'-':(s.growth_baseline_percent>=0?'+':'')+s.growth_baseline_percent.toFixed(2)+'%';aiText.textContent=s.ai_state==='plant_found'?(s.ai_confidence*100).toFixed(1)+'%':s.ai_state;if(s.ai_x!==null){roi.style.display='block';roi.style.left=((s.ai_x-96)/320*100)+'%';roi.style.top=((s.ai_y-96)/240*100)+'%'}else roi.style.display='none';if(s.photos>0){latestImage.src='/latest.jpg?v='+s.photos;downloadLink.href='/latest.jpg?v='+s.photos}if(s.photos!==lastCount){lastCount=s.photos;const a=await fetch('/api/recent',{cache:'no-store'}).then(r=>r.json());galleryBox.replaceChildren(...a.map(x=>{const l=document.createElement('a');l.href=x.url;l.target='_blank';const i=document.createElement('img');i.src=x.url;i.loading='lazy';i.alt='ภาพ '+x.number;l.append(i);return l}))}}catch(e){messageText.textContent='เชื่อมต่อบอร์ดไม่ได้'}}function refreshPreview(){if(!isCapturing)previewImage.src='/preview.jpg?t='+Date.now()}refresh();setInterval(refresh,1000);setInterval(refreshPreview,800);
+async function refresh(){try{const s=await fetch('/api/status',{cache:'no-store'}).then(r=>r.json());isCapturing=s.recording;if(s.fw)document.getElementById('fwv').textContent=s.fw;stateText.textContent=s.recording?'กำลังถ่ายชุด ('+s.remaining+' รูป)':'พร้อมถ่าย';countText.textContent=s.photos;errorText.textContent=s.errors;freeText.textContent=s.sd_free_mb===null?'-':s.sd_free_mb+' MB';messageText.textContent=s.message;canopyText.textContent=s.canopy_percent===null?'-':s.canopy_percent.toFixed(2)+'%';previousText.textContent=s.change_previous_percent===null?'-':(s.change_previous_percent>=0?'+':'')+s.change_previous_percent.toFixed(2)+'%';baselineText.textContent=s.growth_baseline_percent===null?'-':(s.growth_baseline_percent>=0?'+':'')+s.growth_baseline_percent.toFixed(2)+'%';aiText.textContent=s.ai_state==='plant_found'?(s.ai_confidence*100).toFixed(1)+'%':s.ai_state;if(s.ai_x!==null){roi.style.display='block';roi.style.left=((s.ai_x-96)/320*100)+'%';roi.style.top=((s.ai_y-96)/240*100)+'%'}else roi.style.display='none';if(s.photos>0){latestImage.src='/latest.jpg?v='+s.photos;downloadLink.href='/latest.jpg?v='+s.photos}if(s.photos!==lastCount){lastCount=s.photos;const a=await fetch('/api/recent',{cache:'no-store'}).then(r=>r.json());galleryBox.replaceChildren(...a.map(x=>{const l=document.createElement('a');l.href=x.url;l.target='_blank';const i=document.createElement('img');i.src=x.url;i.loading='lazy';i.alt='ภาพ '+x.number;l.append(i);return l}))}}catch(e){messageText.textContent='เชื่อมต่อบอร์ดไม่ได้'}}function refreshPreview(){if(!isCapturing)previewImage.src='/preview.jpg?t='+Date.now()}refresh();setInterval(refresh,1000);setInterval(refreshPreview,800);
 fetch('/api/config',{cache:'no-store'}).then(r=>r.json()).then(c=>{for(const k of ['ssid','devId','mHost','mPort','mUser','mTopic','sleepMin'])document.getElementById('c_'+k).value=c[k];document.getElementById('c_topic').textContent=c.mTopic+'/'+c.devId+'/plantcam'}).catch(()=>{});
 </script></body></html>)HTML";
 
@@ -503,6 +505,96 @@ String resultJson(bool ok) {
   return j;
 }
 
+// ---------- Smart-PCAT box link (UART -> LoRa -> Master -> MQTT) ----------
+// Used only when Wi-Fi fails: the box answers "CAMOK" to "CAMHELLO".
+// Wiring: camera TX (IO14) -> box RX (IO45), camera RX (IO21) <- box TX (IO48), GND - GND
+constexpr int LINK_TX_PIN = 14;
+constexpr int LINK_RX_PIN = 21;
+constexpr uint32_t LINK_BAUD = 9600;
+HardwareSerial linkSerial(1);
+bool linkStarted = false;
+bool viaLink = false; // this round has no Wi-Fi: result goes over the box
+
+String linkReadLine(uint32_t timeoutMs) {
+  String s;
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    while (linkSerial.available()) {
+      char c = linkSerial.read();
+      if (c == '\n')
+        return s;
+      if (c != '\r' && s.length() < 120)
+        s += c;
+    }
+    delay(2);
+  }
+  return "";
+}
+
+bool linkHello() {
+  if (!linkStarted) {
+    linkSerial.begin(LINK_BAUD, SERIAL_8N1, LINK_RX_PIN, LINK_TX_PIN);
+    linkStarted = true;
+    delay(20);
+  }
+  for (int i = 0; i < 4; ++i) {
+    while (linkSerial.available())
+      linkSerial.read();
+    linkSerial.print("CAMHELLO " + cfg.devId + "\n");
+    if (linkReadLine(500).startsWith("CAMOK")) {
+      Serial.println("Link: Smart-PCAT box answered");
+      return true;
+    }
+  }
+  Serial.println("Link: no Smart-PCAT box");
+  return false;
+}
+
+String linkNum(float v, int digits) {
+  return isfinite(v) ? String(v, digits) : String("nan");
+}
+
+// One line, space separated (Master turns it back into the plantcam JSON):
+// CAM dev fw ok cycle batch photos valid canopy change growth baseline state
+//     found total x y conf ai_ms errors sd_free_mb sleep_min *XOR
+bool linkSendResult(bool ok) {
+  String state = validMeasurements > 0 ? String("plant_found")
+                 : batchAnalysed > 0   ? String("plant_not_found")
+                                       : String(canopyAIState);
+  bool c = plantCenterX >= 0;
+  String m = "CAM " + cfg.devId + " " + FW_VERSION + " " + (ok ? "1" : "0") +
+             " " + String(rtcCycles) + " " + String(batchNumber) + " " +
+             String(photoNumber) + " " + String(validMeasurements) + " " +
+             linkNum(ok ? canopyPercent : NAN, 4) + " " +
+             linkNum(ok ? changeFromPrevious : NAN, 4) + " " +
+             linkNum(ok ? growthFromBaseline : NAN, 4) + " " +
+             linkNum(baselineCanopyPercent, 4) + " " + state + " " +
+             String(validMeasurements) + " " + String(batchAnalysed) + " " +
+             String(c ? plantCenterX : -1) + " " + String(c ? plantCenterY : -1) +
+             " " + (c ? String(plantConfidence, 4) : String("nan")) + " " +
+             String(canopyAIElapsedMs) + " " + String(captureErrors) + " " +
+             (cardMounted ? String((uint32_t)((SD_MMC.totalBytes() - SD_MMC.usedBytes()) / (1024 * 1024)))
+                          : String("-1")) +
+             " " + String(cfg.sleepMinutes);
+  uint8_t x = 0;
+  for (size_t i = 0; i < m.length(); ++i)
+    x ^= (uint8_t)m[i];
+  char cs[5];
+  snprintf(cs, sizeof(cs), " *%02X", x);
+  m += cs;
+  for (int i = 0; i < 3; ++i) {
+    while (linkSerial.available())
+      linkSerial.read();
+    linkSerial.print(m + "\n");
+    if (linkReadLine(1000).startsWith("CAMACK")) {
+      Serial.println("Link: result handed to box -> LoRa");
+      return true;
+    }
+  }
+  Serial.println("Link: box did not confirm the result");
+  return false;
+}
+
 // Stream the newest JPEG from SD to <topic>/<devId>/plantcam/image.
 bool publishLatestPhoto(const String &topic) {
   if (!cardMounted || !latestPhotoPath[0])
@@ -739,6 +831,13 @@ bool checkDashboardCommand() {
 void runAutoCycle() {
   ++rtcCycles;
   bool run = checkDashboardCommand();
+  // Timer wake, no Wi-Fi, but a Smart-PCAT box is wired: measure on the
+  // timer (no dashboard command) and send the result over the box's LoRa.
+  if (autoMode && wifiFailed && !setupRequested && linkHello()) {
+    viaLink = true;
+    wifiFailed = false;
+    run = true;
+  }
   if (wifiFailed || setupRequested)
     return;
   if (!run)
@@ -781,7 +880,9 @@ void runAutoCycle() {
          recorderStatus.startsWith("AI found");
   }
   Serial.println(recorderStatus);
-  publishResult(ok);
+  bool sent = !viaLink && publishResult(ok);
+  if (!sent && (viaLink || linkHello()))
+    linkSendResult(ok);
   restartAfterRound();
 }
 
@@ -880,7 +981,7 @@ void startWebServer() {
   });
   server.on("/api/status", HTTP_GET, [] {
     lastWebActivity = millis();
-    String j = "{\"recording\":" + String(recording ? "true" : "false") +
+    String j = "{\"fw\":\"" + String(FW_VERSION) + "\",\"recording\":" + String(recording ? "true" : "false") +
                ",\"photos\":" + String(photoNumber) +
                ",\"remaining\":" + String(photosRemaining) +
                ",\"errors\":" + String(captureErrors) + ",\"sd_free_mb\":";
@@ -967,6 +1068,37 @@ void startWebServer() {
                 "กด RST เพื่อกลับมาหน้าตั้งค่า</p>");
     sleepRequested = true;
   });
+  // OTA: upload a .bin from this page (same as Smart-PCAT)
+  server.on(
+      "/update", HTTP_POST,
+      [] {
+        bool ok = !Update.hasError();
+        server.send(200, "text/html; charset=utf-8",
+                    ok ? "<meta charset='utf-8'><h2>อัปเดตสำเร็จ กำลังรีสตาร์ท...</h2>"
+                       : "<meta charset='utf-8'><h2>อัปเดตล้มเหลว</h2><a href='/'>กลับ</a>");
+        if (ok) {
+          delay(1500);
+          ESP.restart();
+        }
+      },
+      [] {
+        HTTPUpload &up = server.upload();
+        lastWebActivity = millis();
+        if (up.status == UPLOAD_FILE_START) {
+          Serial.printf("OTA web: %s\n", up.filename.c_str());
+          if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+            Update.printError(Serial);
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+          if (Update.write(up.buf, up.currentSize) != up.currentSize)
+            Update.printError(Serial);
+          digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+        } else if (up.status == UPLOAD_FILE_END) {
+          if (Update.end(true))
+            Serial.printf("OTA web OK: %u bytes\n", up.totalSize);
+          else
+            Update.printError(Serial);
+        }
+      });
   server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
   server.begin();
   Serial.printf("Open Wi-Fi: %s (no password)\n", accessPointName);
