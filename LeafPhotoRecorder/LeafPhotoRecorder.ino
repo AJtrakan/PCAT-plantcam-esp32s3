@@ -61,7 +61,7 @@ float batchConfidenceSum = 0;
 String recorderStatus = "Starting";
 
 // ---------- Deep sleep + dashboard ----------
-constexpr char FW_VERSION[] = "2.7.5";
+constexpr char FW_VERSION[] = "2.7.6";
 constexpr uint32_t SETUP_IDLE_MS = 10UL * 60 * 1000; // setup web idle -> sleep
 constexpr uint32_t WIFI_TIMEOUT_MS = 20000;
 constexpr uint32_t MQTT_TIMEOUT_MS = 10000;
@@ -519,6 +519,7 @@ constexpr uint32_t LINK_BAUD = 115200;
 HardwareSerial linkSerial(1);
 bool linkStarted = false;
 bool viaLink = false; // this round has no Wi-Fi: result goes over the box
+bool photoOnly = false; // "photo": take one photo for the dashboard AI card, no canopy AI
 String linkCmd;       // dashboard command the box held for us ("CAMOK <cmd>")
 
 String linkReadLine(uint32_t timeoutMs) {
@@ -875,6 +876,10 @@ bool checkDashboardCommand() {
     delay(20);
   }
   bool run = pendingCommand == "ai" || pendingCommand == "measure";
+  // "photo": one new photo only (dashboard AI card), canopy measurement untouched
+  photoOnly = pendingCommand == "photo";
+  if (photoOnly)
+    run = true;
   // "reset": forget the baseline, start a new photo folder, measure now
   // (that measurement becomes the new baseline).
   resetRequested = pendingCommand == "reset";
@@ -925,6 +930,69 @@ bool checkDashboardCommand() {
 
 // Timer wake: run the camera + AI only when the dashboard asked for it.
 // Returns only when the setup AP should be opened (Wi-Fi failed / "setup").
+// Send only the latest photo over Wi-Fi to <topic>/<devId>/plantcam/image.
+bool publishPhotoOnly() {
+  if (cfg.ssid.isEmpty() || cfg.mqttHost.isEmpty())
+    return false;
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str());
+  }
+  uint32_t started = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - started < WIFI_TIMEOUT_MS)
+    delay(100);
+  if (WiFi.status() != WL_CONNECTED)
+    return false;
+  mqtt.setServer(cfg.mqttHost.c_str(), cfg.mqttPort);
+  mqtt.setBufferSize(1024);
+  String base = cfg.mqttTopic + "/" + cfg.devId;
+  String statusTopic = base + "/status";
+  String clientId = "plantcam-" + cfg.devId;
+  bool sent = false;
+  started = millis();
+  while (!sent && millis() - started < MQTT_TIMEOUT_MS) {
+    if (mqtt.connect(clientId.c_str(), cfg.mqttUser.c_str(), cfg.mqttPass.c_str(),
+                     statusTopic.c_str(), 0, true, "sleeping")) {
+      sent = publishLatestPhoto(base + "/plantcam/image");
+      mqtt.publish(statusTopic.c_str(), "sleeping", true);
+      for (int i = 0; i < 20; ++i) {
+        mqtt.loop();
+        delay(50);
+      }
+      mqtt.disconnect();
+      delay(300);
+    } else {
+      delay(500);
+    }
+  }
+  return sent;
+}
+
+// "photo" command: one photo saved to SD and sent (Wi-Fi, or the box over LoRa).
+// No canopy AI, no result JSON, no history row.
+void takePhotoOnly() {
+  bool saved = false;
+  if (cameraReady && cardMounted) {
+    for (int i = 0; i < 5; ++i) { // let auto-exposure settle
+      camera_fb_t *warm = esp_camera_fb_get();
+      if (warm)
+        esp_camera_fb_return(warm);
+    }
+    camera_fb_t *frame = esp_camera_fb_get();
+    if (frame) {
+      saved = savePhoto(*frame);
+      esp_camera_fb_return(frame);
+    }
+  }
+  Serial.printf("Photo only: %s\n", saved ? latestPhotoPath : "capture/save failed");
+  if (!saved)
+    return;
+  bool sent = !viaLink && publishPhotoOnly();
+  if (!sent && (viaLink || linkHello()))
+    sent = linkSendImage();
+  Serial.printf("Photo only: %s\n", sent ? "sent" : "NOT sent");
+}
+
 void runAutoCycle() {
   ++rtcCycles;
   // Forced box mode acts like "no Wi-Fi": skip Wi-Fi, commands come from the box.
@@ -942,6 +1010,10 @@ void runAutoCycle() {
     c.toLowerCase();
     if (c == "ai" || c == "measure")
       run = true;
+    else if (c == "photo") {
+      photoOnly = true;
+      run = true;
+    }
     else if (c == "reset") {
       resetRequested = true;
       run = true;
@@ -975,6 +1047,10 @@ void runAutoCycle() {
     loadBaseline();
   } else {
     Serial.println(recorderStatus);
+  }
+  if (photoOnly) {
+    takePhotoOnly();
+    restartAfterRound();
   }
   bool ok = false;
   if (cameraReady && cardMounted) {
