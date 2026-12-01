@@ -61,7 +61,7 @@ float batchConfidenceSum = 0;
 String recorderStatus = "Starting";
 
 // ---------- Deep sleep + dashboard ----------
-constexpr char FW_VERSION[] = "2.7.3";
+constexpr char FW_VERSION[] = "2.7.5";
 constexpr uint32_t SETUP_IDLE_MS = 10UL * 60 * 1000; // setup web idle -> sleep
 constexpr uint32_t WIFI_TIMEOUT_MS = 20000;
 constexpr uint32_t MQTT_TIMEOUT_MS = 10000;
@@ -519,6 +519,7 @@ constexpr uint32_t LINK_BAUD = 115200;
 HardwareSerial linkSerial(1);
 bool linkStarted = false;
 bool viaLink = false; // this round has no Wi-Fi: result goes over the box
+String linkCmd;       // dashboard command the box held for us ("CAMOK <cmd>")
 
 String linkReadLine(uint32_t timeoutMs) {
   String s;
@@ -551,7 +552,10 @@ bool linkHello() {
       while (linkSerial.available())
         linkSerial.read();
       linkSerial.print("CAMHELLO " + cfg.devId + "\n");
-      if (linkReadLine(500).startsWith("CAMOK")) {
+      String r = linkReadLine(500);
+      if (r.startsWith("CAMOK")) {
+        linkCmd = r.substring(5);
+        linkCmd.trim();
         rtcLinkSwap = swap;
         Serial.printf("Link: Smart-PCAT box answered (TX IO%d, RX IO%d)\n", tx, rx);
         return true;
@@ -923,20 +927,35 @@ bool checkDashboardCommand() {
 // Returns only when the setup AP should be opened (Wi-Fi failed / "setup").
 void runAutoCycle() {
   ++rtcCycles;
-  bool run = checkDashboardCommand();
+  // Forced box mode acts like "no Wi-Fi": skip Wi-Fi, commands come from the box.
+  if (autoMode && cfg.forceLink)
+    wifiFailed = true;
+  bool run = wifiFailed ? false : checkDashboardCommand();
   linkUsbCommand();
-  // Forced box mode: measure every wake and send over the box even with Wi-Fi.
-  if (autoMode && cfg.forceLink && !setupRequested && linkHello()) {
+  // No Wi-Fi (or forced box mode) and a Smart-PCAT box is wired: the box
+  // hands over the dashboard command it got over LoRa. Measure (and send the
+  // result + photo over LoRa) only when the dashboard asked, as with Wi-Fi.
+  if (autoMode && !setupRequested && (cfg.forceLink || wifiFailed) && linkHello()) {
     viaLink = true;
     wifiFailed = false;
-    run = true;
-  }
-  // Timer wake, no Wi-Fi, but a Smart-PCAT box is wired: measure on the
-  // timer (no dashboard command) and send the result over the box's LoRa.
-  if (autoMode && wifiFailed && !setupRequested && !viaLink && linkHello()) {
-    viaLink = true;
-    wifiFailed = false;
-    run = true;
+    String c = linkCmd;
+    c.toLowerCase();
+    if (c == "ai" || c == "measure")
+      run = true;
+    else if (c == "reset") {
+      resetRequested = true;
+      run = true;
+    } else if (c.startsWith("sleep ")) {
+      long minutes = c.substring(6).toInt();
+      if (minutes >= 1 && minutes <= 1440 && minutes != cfg.sleepMinutes) {
+        cfg.sleepMinutes = minutes;
+        saveConfig();
+      }
+    } else if (c == "link on" || c == "link off") {
+      cfg.forceLink = c == "link on";
+      saveConfig();
+    }
+    Serial.printf("Link: command '%s' -> %s\n", linkCmd.c_str(), run ? "run AI" : "sleep");
   }
   if (wifiFailed || setupRequested)
     return;
